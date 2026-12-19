@@ -1,6 +1,6 @@
-import os, secrets, datetime, hmac
+import os, secrets, datetime, hmac, re
 import psycopg
-from flask import Response, Flask, request, render_template_string, abort, redirect, session
+from flask import Response, Flask, request, render_template_string, abort, redirect, session, jsonify
 app=Flask(__name__)
 app.config['MAX_CONTENT_LENGTH']=6*1024*1024
 app.secret_key=os.environ['SECRET_KEY']
@@ -21,6 +21,17 @@ def token():
  if 'csrf' not in session: session['csrf']=secrets.token_hex(24)
  return session['csrf']
 app.jinja_env.globals['token']=token
+def phone(value):
+ value=re.sub(r'[\s()-]','',value or '')
+ return value if re.fullmatch(r'\+?[0-9]{7,15}',value) else ''
+app.jinja_env.globals['phone']=phone
+@app.get('/admin/updates')
+def admin_updates():
+ if not session.get('admin'): abort(403)
+ with db() as c: rows=c.execute("SELECT ref,status FROM bookings").fetchall()
+ response=jsonify(refs=[r[0] for r in rows],pending=sum(r[1]=='Pending' for r in rows))
+ response.headers['Cache-Control']='no-store'
+ return response
 def check():
  if not hmac.compare_digest(request.form.get('csrf',''),session.get('csrf','missing')): abort(400)
 @app.get('/health')
@@ -55,7 +66,7 @@ def admin():
   else: return 'Invalid password',403
  if not session.get('admin'): return page('<h2>Owner login</h2><form method=post><input type=hidden name=csrf value="{{token()}}"><input type=password name=password required placeholder="Password"><button>Sign in</button></form>')
  with db() as c: rows=c.execute("SELECT b.ref,c.name,b.start_date,b.end_date,b.customer,b.contact,b.total,b.status FROM bookings b JOIN cars c ON c.id=b.car ORDER BY b.start_date").fetchall(); cars=c.execute("SELECT id,name,category,price,photo IS NOT NULL FROM cars").fetchall()
- return page("""<h2>Reservations</h2>{% for r in rows %}<article><p>{{r[0]}} · {{r[1]}} · {{r[2]}} to {{r[3]}}</p><p>{{r[4]}} · {{r[5]}} · ₱{{r[6]}} · {{r[7]}}</p>{% if r[7]=='Pending' %}<form method=post action="/status"><input type=hidden name=csrf value="{{token()}}"><input type=hidden name=ref value="{{r[0]}}"><button name=status value=Approved>Approve</button><button name=status value=Rejected>Reject</button></form>{% endif %}</article>{% else %}<p>No reservations yet.</p>{% endfor %}<h2>Manage fleet</h2>{% for car in cars %}<form method=post action="/vehicle" enctype="multipart/form-data"><input type=hidden name=csrf value="{{token()}}"><input type=hidden name=id value="{{car[0]}}"><input name=name required value="{{car[1]}}"><input name=category required value="{{car[2]}}"><input type=number min=1 name=price required value="{{car[3]}}">{% if car[4] %}<img class=vehicle-photo src='/photo/{{car[0]}}' alt='Current vehicle photo'>{% endif %}<label>Replace vehicle photo (JPEG, PNG or WebP)<input type=file name=photo accept='image/jpeg,image/png,image/webp'></label><button>Save vehicle</button></form>{% endfor %}<form method=post action="/vehicle" enctype="multipart/form-data"><input type=hidden name=csrf value="{{token()}}"><input name=name required placeholder="Vehicle name"><input name=category required placeholder="Category"><input type=number min=1 name=price required placeholder="Daily rate"><label>Vehicle photo (JPEG, PNG or WebP)<input type=file name=photo accept='image/jpeg,image/png,image/webp'></label><button>Add vehicle</button></form><form method=post action="/logout"><input type=hidden name=csrf value="{{token()}}"><button>Sign out</button></form>""",rows=rows,cars=cars)
+ return page("""<h2>Reservations</h2><article><h2 id=pending>{{rows|selectattr('7','equalto','Pending')|list|length}} pending bookings</h2><p id=alert role=status>Checking for new bookings every 15 seconds.</p><button type=button id=sound>Enable notification sound</button><a href='/admin'>Refresh reservations</a></article><script>let seen=new Set({{ rows|map(attribute=0)|list|tojson }}), audio;document.getElementById('sound').onclick=async()=>{try{audio=new (window.AudioContext||window.webkitAudioContext)();await audio.resume();document.getElementById('sound').textContent='Sound enabled'}catch(e){document.getElementById('sound').textContent='Sound unavailable'}};async function poll(){try{const res=await fetch('/admin/updates',{cache:'no-store'});if(!res.ok)throw Error();const d=await res.json();document.getElementById('pending').textContent=d.pending+' pending bookings';const fresh=d.refs.filter(x=>!seen.has(x));if(fresh.length){fresh.forEach(x=>seen.add(x));document.getElementById('alert').textContent='New booking received! Tap Refresh reservations to view.';if(audio&&audio.state==='running'){const o=audio.createOscillator(),g=audio.createGain();o.connect(g);g.connect(audio.destination);g.gain.value=.15;o.frequency.value=660;o.start();o.stop(audio.currentTime+.35)}}}catch(e){document.getElementById('alert').textContent='Connection interrupted. Rechecking shortly.'}finally{setTimeout(poll,15000)}}setTimeout(poll,15000);</script>{% for r in rows %}<article><p>{{r[0]}} · {{r[1]}} · {{r[2]}} to {{r[3]}}</p><p>{{r[4]}} · {{r[5]}} · ₱{{r[6]}} · {{r[7]}}</p>{% if phone(r[5]) %}<p><a href='tel:{{phone(r[5])}}'>Call customer</a></p>{% endif %}{% if r[7]=='Pending' %}<form method=post action="/status"><input type=hidden name=csrf value="{{token()}}"><input type=hidden name=ref value="{{r[0]}}"><button name=status value=Approved>Approve</button><button name=status value=Rejected>Reject</button></form>{% endif %}</article>{% else %}<p>No reservations yet.</p>{% endfor %}<h2>Manage fleet</h2>{% for car in cars %}<form method=post action="/vehicle" enctype="multipart/form-data"><input type=hidden name=csrf value="{{token()}}"><input type=hidden name=id value="{{car[0]}}"><input name=name required value="{{car[1]}}"><input name=category required value="{{car[2]}}"><input type=number min=1 name=price required value="{{car[3]}}">{% if car[4] %}<img class=vehicle-photo src='/photo/{{car[0]}}' alt='Current vehicle photo'>{% endif %}<label>Replace vehicle photo (JPEG, PNG or WebP)<input type=file name=photo accept='image/jpeg,image/png,image/webp'></label><button>Save vehicle</button></form>{% endfor %}<form method=post action="/vehicle" enctype="multipart/form-data"><input type=hidden name=csrf value="{{token()}}"><input name=name required placeholder="Vehicle name"><input name=category required placeholder="Category"><input type=number min=1 name=price required placeholder="Daily rate"><label>Vehicle photo (JPEG, PNG or WebP)<input type=file name=photo accept='image/jpeg,image/png,image/webp'></label><button>Add vehicle</button></form><form method=post action="/logout"><input type=hidden name=csrf value="{{token()}}"><button>Sign out</button></form>""",rows=rows,cars=cars)
 @app.post('/status')
 def status():
  if not session.get('admin'): abort(403)
