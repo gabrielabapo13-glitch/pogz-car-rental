@@ -109,8 +109,8 @@ def vehicle():
    if not extra or not extra.filename: continue
    blob=extra.read(5*1024*1024+1)
    if len(blob)>5*1024*1024: return 'Each photo must be under 5 MB',400
-   if blob.startswith(b'\\xff\\xd8\\xff'): mime='image/jpeg'
-   elif blob.startswith(b'\\x89PNG\\r\\n\\x1a\\n'): mime='image/png'
+   if blob.startswith(b'\xff\xd8\xff'): mime='image/jpeg'
+   elif blob.startswith(b'\x89PNG\r\n\x1a\n'): mime='image/png'
    elif blob[:4]==b'RIFF' and blob[8:12]==b'WEBP': mime='image/webp'
    else: return 'Please upload JPEG, PNG or WebP only',400
    c.execute('INSERT INTO car_photos(car_id,photo,photo_type) VALUES (%s,%s,%s)',(cid,blob,mime))
